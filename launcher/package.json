@@ -1,0 +1,19 @@
+{
+  "name": "bgtest-launcher",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP server that starts and stops a hidden NeoForge dev client for background AI testing.",
+  "bin": {
+    "bgtest": "bgtest.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "mcpfabric-mcp-server": "1.0.1"
+  }
+}

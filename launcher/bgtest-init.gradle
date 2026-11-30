@@ -1,0 +1,15 @@
+// Passed by the bgtest launcher with --init-script: bgtestClasspath writes the main source set's runtime classpath,
+// which is the -cp of ModDevGradle's runClient, to build/bgtest-classpath.txt (one entry per line).
+allprojects {
+    plugins.withId('java') {
+        def classpath = extensions.getByType(SourceSetContainer).named('main').map { it.runtimeClasspath }
+        def target = layout.buildDirectory.file('bgtest-classpath.txt')
+        tasks.register('bgtestClasspath') {
+            dependsOn(classpath)
+            outputs.upToDateWhen { false }
+            doLast {
+                target.get().asFile.text = classpath.get().files.join(System.lineSeparator())
+            }
+        }
+    }
+}

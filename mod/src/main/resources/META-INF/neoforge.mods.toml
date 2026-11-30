@@ -1,0 +1,26 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "All Rights Reserved"
+
+[[mods]]
+modId = "bgtest"
+version = "0.1.0"
+displayName = "bgtest"
+description = "Keeps a game started by the bgtest launcher off the desktop: hidden window, no focus or mouse grab, a fresh world on start."
+
+[[mixins]]
+config = "bgtest.mixins.json"
+
+[[dependencies.bgtest]]
+modId = "neoforge"
+type = "required"
+versionRange = "[21.1,)"
+ordering = "NONE"
+side = "CLIENT"
+
+[[dependencies.bgtest]]
+modId = "minecraft"
+type = "required"
+versionRange = "[1.21.1]"
+ordering = "NONE"
+side = "CLIENT"
