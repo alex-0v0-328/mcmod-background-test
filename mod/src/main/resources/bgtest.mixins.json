@@ -4,6 +4,7 @@
   "package": "net.alex.bgtest.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "InputConstantsMixin",
     "MouseHandlerMixin",
     "WindowMixin"
   ],
