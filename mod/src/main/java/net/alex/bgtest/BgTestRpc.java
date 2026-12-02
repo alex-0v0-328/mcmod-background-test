@@ -60,6 +60,7 @@ import org.lwjgl.glfw.GLFW;
  *   full data components.</li>
  *   <li>{@code bgtest.messages}: the action bar, title and subtitle texts {@link BgTestMessages} kept.</li>
  * </ul>
+ * {@link BgTestProbe} adds the read-only time, item and NBT methods.
  * Loaded only when MCPFabric is.
  */
 final class BgTestRpc {
@@ -89,6 +90,9 @@ final class BgTestRpc {
         router.register("bgtest.screen", BgTestRpc::screen);
         router.register("bgtest.invoke", BgTestRpc::invoke);
         router.register("bgtest.messages", BgTestRpc::messages);
+        router.register("bgtest.time", BgTestProbe::time);
+        router.register("bgtest.item", BgTestProbe::item);
+        router.register("bgtest.nbt", BgTestProbe::nbt);
         registered = true;
     }
 
@@ -265,7 +269,7 @@ final class BgTestRpc {
     }
 
     /** The whole stack as its codec writes it: id, count and every data component that differs from the item's own. */
-    private static JsonElement itemData(ItemStack stack, HolderLookup.Provider registries) {
+    static JsonElement itemData(ItemStack stack, HolderLookup.Provider registries) {
         if (stack.isEmpty()) {
             return JsonNull.INSTANCE;
         }
@@ -273,8 +277,33 @@ final class BgTestRpc {
             return new JsonPrimitive("no registries outside a world");
         }
         DataResult<JsonElement> encoded = ItemStack.CODEC.encodeStart(registries.createSerializationContext(JsonOps.INSTANCE), stack);
-        return encoded.result().orElseGet(() -> new JsonPrimitive("cannot encode: "
+        return encoded.result().map(BgTestRpc::exactJson).orElseGet(() -> new JsonPrimitive("cannot encode: "
                 + encoded.error().map(DataResult.Error::message).orElse("unknown error")));
+    }
+
+    /**
+     * The tree with every number a JSON reader would get wrong (longs past 2^53, NaN, infinities) turned into its text,
+     * as invoke results are: a random 64-bit token must reach the agent digit for digit.
+     */
+    static JsonElement exactJson(JsonElement element) {
+        if (element instanceof JsonObject object) {
+            JsonObject out = new JsonObject();
+            for (Map.Entry<String, JsonElement> entry : object.entrySet()) {
+                out.add(entry.getKey(), exactJson(entry.getValue()));
+            }
+            return out;
+        }
+        if (element instanceof JsonArray array) {
+            JsonArray out = new JsonArray();
+            for (JsonElement item : array) {
+                out.add(exactJson(item));
+            }
+            return out;
+        }
+        if (element instanceof JsonPrimitive primitive && primitive.isNumber() && !exactInJson(primitive.getAsNumber())) {
+            return new JsonPrimitive(primitive.getAsNumber().toString());
+        }
+        return element;
     }
 
     private static HolderLookup.Provider clientRegistries(Minecraft minecraft) {
@@ -300,7 +329,7 @@ final class BgTestRpc {
         return out;
     }
 
-    private static JsonElement item(ItemStack stack) {
+    static JsonElement item(ItemStack stack) {
         if (stack.isEmpty()) {
             return JsonNull.INSTANCE;
         }
@@ -645,14 +674,20 @@ final class BgTestRpc {
         return out;
     }
 
-    private static boolean exactInJson(Number number) {
+    static boolean exactInJson(Number number) {
         if (number instanceof Double || number instanceof Float) {
             return Double.isFinite(number.doubleValue());
         }
-        if (number instanceof Long || number instanceof java.math.BigInteger || number instanceof java.math.BigDecimal) {
-            return new java.math.BigDecimal(number.toString()).abs().compareTo(MAX_EXACT) <= 0;
+        if (number instanceof Integer || number instanceof Short || number instanceof Byte) {
+            return true;
         }
-        return true;
+        // Longs, big numbers, and Gson's lazily parsed ones: exact when whole and within 2^53, or a finite fraction.
+        try {
+            java.math.BigDecimal value = new java.math.BigDecimal(number.toString());
+            return value.stripTrailingZeros().scale() > 0 || value.abs().compareTo(MAX_EXACT) <= 0;
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     private static String arrayText(Object array) {

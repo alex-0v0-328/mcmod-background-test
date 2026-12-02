@@ -3,7 +3,8 @@
  * bgtest launcher: an MCP server (stdio, no dependencies) that starts a hidden development client of a NeoForge
  * ModDevGradle project in a throwaway game directory, and stops it again. The bgtest companion mod keeps the window
  * hidden and the mouse free and opens a world; MCPFabric, loaded beside it, is how an agent then sees and acts. The
- * tools here (key, click, screen, invoke, messages, call) reach the same game through MCPFabric's bridge.
+ * tools here (key, click, screen, invoke, messages, advance, repeat, tooltip, nbt, call) reach the same game through
+ * MCPFabric's bridge.
  *
  *   node bgtest.mjs                 serve MCP on stdin/stdout (the project is BGTEST_PROJECT or the working directory)
  *   node bgtest.mjs start [json]    one start from the command line, printing the result
@@ -30,6 +31,8 @@ const OPTIONS = {
     maxFps: '60', enableVsync: 'false', skipMultiplayerWarning: 'true', joinedFirstServer: 'true', tutorialStep: 'none',
 };
 const WORLD = 'bgtest';
+// Screens shown while a world loads; a start is ready once none of them is open.
+const LOADING = /(ReceivingLevelScreen|LevelLoadingScreen|GenericMessageScreen|GenericDirtMessageScreen|ProgressScreen|ConnectScreen|BackupConfirmScreen)$/;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ----- project and state ----------------------------------------------------------------------------------------------
@@ -173,11 +176,28 @@ function prepare(p, args, token) {
     const game = p.gameDir;
     fs.mkdirSync(path.join(game, 'mods'), { recursive: true });
     fs.writeFileSync(path.join(game, '.bgtest'), 'bgtest game directory; deleted on stop\n');
+    // Pack mods: all of them ("pack", minus removeMods) or the ones packMods names, never a jar the run classpath
+    // already carries (the project's own dependencies), which would load twice.
     const usePack = args.mods === 'pack';
-    if (usePack) {
-        if (!p.pack) throw new Error('mods "pack": bgtest.json names no pack');
-        for (const jar of fs.readdirSync(path.join(p.pack, 'mods')).filter((f) => f.endsWith('.jar'))) {
-            if ((args.removeMods || []).some((part) => jar.toLowerCase().includes(String(part).toLowerCase()))) continue;
+    const picks = (args.packMods || []).map((part) => String(part).toLowerCase());
+    const skipped = [];
+    if (usePack || picks.length) {
+        if (!p.pack) throw new Error('mods "pack" and packMods need a pack folder in bgtest.json');
+        const jars = fs.readdirSync(path.join(p.pack, 'mods')).filter((f) => f.endsWith('.jar'));
+        for (const part of picks) {
+            if (!jars.some((jar) => jar.toLowerCase().includes(part))) throw new Error(`packMods: "${part}" matches no jar in ${path.join(p.pack, 'mods')}`);
+        }
+        const classpathFile = path.join(p.root, 'build', 'bgtest-classpath.txt');
+        const onClasspath = new Set(fs.existsSync(classpathFile)
+            ? fs.readFileSync(classpathFile, 'utf8').split(/\r?\n/).filter(Boolean).map((e) => path.basename(e).toLowerCase()) : []);
+        for (const jar of jars) {
+            const name = jar.toLowerCase();
+            if (!(usePack || picks.some((part) => name.includes(part)))) continue;
+            if ((args.removeMods || []).some((part) => name.includes(String(part).toLowerCase()))) continue;
+            if (onClasspath.has(name)) {
+                skipped.push(jar);
+                continue;
+            }
             fs.copyFileSync(path.join(p.pack, 'mods', jar), path.join(game, 'mods', jar));
         }
         copyInto(path.join(p.pack, 'config'), path.join(game, 'config'));
@@ -189,6 +209,9 @@ function prepare(p, args, token) {
     const packs = packList(p, 'resourcepacks', args.resourcepacks ?? 'none', 'resourcepacks');
     for (const name of packs) copyInto(path.join(p.pack, 'resourcepacks', name), path.join(game, 'resourcepacks', name));
     const shaders = packList(p, 'shaderpacks', args.shaders ?? 'off', 'shaders');
+    if (shaders.length && !fs.readdirSync(path.join(game, 'mods')).some((jar) => /^iris/i.test(jar))) {
+        throw new Error('shaders need Iris: use mods "pack", or packMods ["iris", "sodium-neoforge"]');
+    }
     for (const name of shaders) copyInto(path.join(p.pack, 'shaderpacks', name), path.join(game, 'shaderpacks', name));
     const iris = path.join(game, 'config', 'iris.properties');
     if (shaders.length && !(args.shaders === 'pack' && fs.existsSync(iris))) {
@@ -210,7 +233,21 @@ function prepare(p, args, token) {
     // A kept world goes back where the companion mod looks for it; it then joins it instead of creating one.
     const kept = args.keepWorld && args.world !== false && fs.existsSync(p.savedWorld);
     if (kept) fs.cpSync(p.savedWorld, path.join(game, 'saves', WORLD), { recursive: true });
-    return kept;
+    // What the game will use, not every file copied: the pack's own selection when "pack" was asked for.
+    const activePacks = args.resourcepacks === 'pack' && fs.existsSync(options)
+        ? (() => {
+            const line = fs.readFileSync(options, 'utf8').split(/\r?\n/).find((l) => l.startsWith('resourcePacks:'));
+            try {
+                return JSON.parse(line.slice('resourcePacks:'.length)).filter((n) => n.startsWith('file/')).map((n) => n.slice(5));
+            } catch {
+                return packs;
+            }
+        })()
+        : packs;
+    const irisLine = fs.existsSync(iris) ? fs.readFileSync(iris, 'utf8').split(/\r?\n/) : [];
+    const activeShader = shaders.length && irisLine.some((l) => /^enableShaders\s*=\s*true/.test(l))
+        ? (irisLine.find((l) => l.startsWith('shaderPack='))?.slice('shaderPack='.length) || shaders[0]) : null;
+    return { kept, modJars: fs.readdirSync(path.join(game, 'mods')).length, skipped, resourcepacks: activePacks, shader: activeShader };
 }
 
 // ----- launch ----------------------------------------------------------------------------------------------------------
@@ -332,13 +369,15 @@ async function start(args = {}) {
     }
     let child;
     let kept;
+    let prepared;
     let state;
     const started = Date.now();
     try {
         fs.mkdirSync(p.temp, { recursive: true });
         for (const step of p.config.prebuild || []) await run(step.command, path.resolve(p.root, step.cwd || '.'), 15 * 60 * 1000);
         await run(buildCommand(p), p.root, 15 * 60 * 1000);
-        kept = prepare(p, args, token);
+        prepared = prepare(p, args, token);
+        kept = prepared.kept;
         const [java, argv, env] = command(p, args);
         const out = fs.openSync(path.join(p.gameDir, 'bgtest-launch.log'), 'w');
         // Detached: on Windows libuv otherwise puts the child in a kill-on-close job, and the game would die with
@@ -365,6 +404,7 @@ async function start(args = {}) {
     }
     const deadline = Date.now() + (args.waitSeconds ?? 540) * 1000;
     let phase = 'booting';
+    let screen = null;
     while (Date.now() < deadline) {
         if (!alive(child.pid)) {
             const error = new Error(`the game exited while ${phase}:\n${logTail(p)}`);
@@ -373,7 +413,13 @@ async function start(args = {}) {
         }
         try {
             if (phase === 'booting' && (await rpc(p, token, 'info.status')).ok) phase = args.world === false ? 'ready' : 'joining';
-            if (phase === 'joining' && (await rpc(p, token, 'player.getState')).ok) phase = 'ready';
+            if (phase === 'joining' && (await rpc(p, token, 'player.getState')).ok) phase = 'loading';
+            // The player exists before the terrain screen closes; until then that screen takes every key and click.
+            if (phase === 'loading') {
+                const reply = await rpc(p, token, 'bgtest.screen');
+                screen = reply.ok ? reply.result?.screen ?? null : null;
+                if (!LOADING.test(screen ?? '')) phase = 'ready';
+            }
         } catch { /* not listening yet */ }
         if (phase === 'ready') break;
         await sleep(1000);
@@ -397,7 +443,10 @@ async function start(args = {}) {
             output: reply.result?.output ?? reply.error?.message ?? null });
     }
     return { ...shown(state), phase, seconds: Math.round((Date.now() - started) / 1000),
-        world: args.world === false ? 'none' : kept ? 'kept' : 'new', mcpfabric: `http://127.0.0.1:${p.port}`,
+        world: args.world === false ? 'none' : kept ? 'kept' : 'new', screen,
+        loaded: { modJars: prepared.modJars, resourcepacks: prepared.resourcepacks, shader: prepared.shader,
+            ...(prepared.skipped.length ? { onClasspathAlready: prepared.skipped } : {}) },
+        mcpfabric: `http://127.0.0.1:${p.port}`,
         tokenFromEnv: Boolean(process.env.MCPFABRIC_TOKEN), players, ...(setup.length ? { setup } : {}), hints: HINTS };
 }
 
@@ -426,6 +475,9 @@ const HINTS = [
     'invoke calls game or mod code on the server or render thread and returns the value (about 0.1 s, no breakpoint). Breakpoints: IDEA attaches with the JetBrains MCP tool xdebug_attach_to_process {pid}; set breakpoints, evaluate, resume, then xdebug_control_session STOP detaches and the game runs on (the first debugger call waits for an approval in IDEA). jdb: -connect com.sun.jdi.SocketAttach:hostname=127.0.0.1,port=<debugPort>.',
     'Two clicks on one slot within 250 ms are a double click (collect all); key.use with ticks 0 is exactly one use, ticks N holds it (charging).',
     'messages returns the action bar, title and subtitle texts with game time (pass since = the last seq you saw); invoke returns item stacks with their data components, screen {components: true} adds them per slot.',
+    'advance {days, ticks} moves the overworld day on and sprints the ticks (at least 20 after days, one player heartbeat); repeat presses a key N times and reads the held item, new messages and new entities after each; tooltip reads the tooltip text; nbt reads the player NBT and attachments as JSON.',
+    'Mix freely: mods "project" plus packMods picks single pack mods (jei; shaders need ["iris", "sodium-neoforge"]); "pack" takes all, removeMods drops some; resourcepacks take "pack", a name or a list; shaders "pack" or one name. loaded in the result says what is active.',
+    'Numbers a JSON reader would round (longs past 2^53, such as random tokens) and NaN or infinities come back as text in invoke, nbt, tooltip, repeat and screen data.',
 ];
 
 async function stop(args = {}) {
@@ -541,6 +593,80 @@ async function call(args = {}) {
     return { image: base64, text: { ...rest, savedTo: file } };
 }
 
+async function consoleCommand(line) {
+    const { result } = await bridge('command.run', { command: line });
+    if (result?.success === false) throw new Error(`${line}: ${(result.output || []).join(' | ')}`);
+    return result;
+}
+
+const gameTime = async () => (await bridge('bgtest.time', {})).result;
+
+// Days move the overworld clock (the day index is dayTime / 24000); ticks then run as a sprint, so the game, players'
+// heartbeats (every 20 ticks) and game-time timers catch up. Waits until the sprint is over.
+async function advance(args = {}) {
+    const days = Math.max(0, Math.floor(Number(args.days) || 0));
+    const ticks = Math.max(days > 0 ? 20 : 0, Math.floor(Number(args.ticks) || 0));
+    const before = await gameTime();
+    if (!days && !ticks) return { now: before };
+    if (ticks && before.paused) {
+        const open = (await bridge('bgtest.screen', {})).result?.screen;
+        throw new Error(`the game is paused by ${open || 'a pause screen'}: close it (key key.keyboard.escape) before advancing`);
+    }
+    if (days) await consoleCommand(`time add ${days * 24000}`);
+    if (ticks) await consoleCommand(`tick sprint ${ticks}`);
+    // A sprint runs faster than real time; twice real time plus 30 s is a generous ceiling.
+    const deadline = Date.now() + 30000 + ticks * 100;
+    let after = await gameTime();
+    while (ticks && (after.sprinting || after.tickCount < before.tickCount + ticks)) {
+        if (Date.now() > deadline) throw new Error(`the sprint did not finish: ${JSON.stringify(after)}`);
+        await sleep(200);
+        after = await gameTime();
+    }
+    return { days, ticks, before, after };
+}
+
+// A key pressed N times with a readout after each press: the held item's components (all, or the ones named), the
+// action bar and title texts that arrived, and the entities of the named types that appeared (by uuid, so ones that
+// vanished in between do not hide new ones).
+async function repeat(args = {}) {
+    const times = Math.min(Math.max(Math.floor(Number(args.times) || 1), 1), 200);
+    const key = args.key || 'key.use';
+    const holdTicks = Math.max(Math.floor(Number(args.ticks) || 0), 0);
+    // A held press is released after its ticks; reading (and the next press) waits for that, plus two ticks.
+    const gapMs = Math.max(Number(args.gapMs ?? 300), holdTicks ? holdTicks * 50 + 100 : 0);
+    const slot = args.slot ?? 'mainhand';
+    const types = args.entities?.types?.length
+        ? args.entities.types.map((id) => (String(id).includes(':') ? String(id) : `minecraft:${id}`)) : null;
+    const radius = args.entities?.radius ?? 32;
+    // Around the player, in the player's own dimension (entities.query defaults to the overworld).
+    const alive = async () => {
+        if (!types) return [];
+        const { dimension, pos } = (await bridge('bgtest.item', { slot })).result;
+        return (await bridge('entities.query', { types, radius, center: pos, dimension, includePlayers: false, maxResults: 1000 })).result.entities || [];
+    };
+    let since = (await bridge('bgtest.messages', { since: 0 })).result.last;
+    const seen = new Set((await alive()).map((e) => e.uuid));
+    const steps = [];
+    for (let use = 1; use <= times; use++) {
+        await bridge('bgtest.key', { key, ticks: holdTicks });
+        await sleep(gapMs);
+        const { data } = (await bridge('bgtest.item', { slot })).result;
+        const components = data?.components || {};
+        const messages = (await bridge('bgtest.messages', { since })).result;
+        since = messages.last;
+        const fresh = (await alive()).filter((e) => !seen.has(e.uuid));
+        fresh.forEach((e) => seen.add(e.uuid));
+        steps.push({
+            use,
+            item: data ? `${data.id} x${data.count}` : null,
+            components: args.components ? Object.fromEntries(args.components.map((id) => [id, components[id] ?? null])) : components,
+            messages: messages.messages.map((m) => `${m.kind}: ${m.text}`),
+            ...(types ? { newEntities: fresh.length } : {}),
+        });
+    }
+    return { key, times, steps };
+}
+
 // ----- MCP over stdio --------------------------------------------------------------------------------------------------
 
 const PACK = 'Taken from the pack folder named in bgtest.json.';
@@ -549,10 +675,11 @@ const TOOLS = [
     {
         name: 'start',
         description: 'Build the project and start a hidden dev client (no window, no focus, mouse untouched) in a fresh '
-            + 'throwaway game directory, then join a world. Returns once MCPFabric answers and the player is in the world '
-            + '(phase "ready") or after waitSeconds (phase "booting"/"joining": poll status). Refuses while any Minecraft '
-            + 'client runs (see queueSeconds). Then use the MCPFabric tools and key/click/screen/invoke/messages/call to look '
-            + 'and act; stop when done.',
+            + 'throwaway game directory, then join a world. Returns once MCPFabric answers, the player is in the world and '
+            + 'the loading screens are gone (phase "ready", with the screen still open, if any, e.g. a mod welcome screen) or '
+            + 'after waitSeconds (phase "booting"/"joining": poll status; "loading": poll screen until no loading screen is open). Refuses while any Minecraft '
+            + 'client runs (see queueSeconds). Mods, resource packs and shaders combine freely. Then use the MCPFabric tools and '
+            + 'key/click/screen/invoke/messages/advance/repeat/tooltip/nbt/call to look and act; stop when done.',
         inputSchema: {
             type: 'object',
             properties: {
@@ -562,6 +689,7 @@ const TOOLS = [
                 project: { type: 'string', description: 'Another project to start: a key of bgtest.json "projects" (e.g. "guworld") or a folder relative to this one.' },
                 mods: { type: 'string', enum: ['project', 'pack'], description: `"project": only the project and its run classpath; "pack": also every pack mod. ${PACK}` },
                 addMods: { type: 'array', items: { type: 'string' }, description: 'Extra mod jars (paths relative to the project).' },
+                packMods: { type: 'array', items: { type: 'string' }, description: `With mods "project": add only the pack jars whose file name contains one of these (e.g. ["jei", "sodium"]). ${PACK}` },
                 removeMods: { type: 'array', items: { type: 'string' }, description: 'Leave out pack jars whose file name contains any of these.' },
                 resourcepacks: { description: `"none" (default), "pack" (the pack options' selection) or a list of file names. ${PACK}` },
                 shaders: { type: 'string', description: `"off" (default), "pack" (the pack's Iris selection) or a shader pack file name. ${PACK}` },
@@ -626,6 +754,45 @@ const TOOLS = [
         } },
     },
     {
+        name: 'advance',
+        description: 'Move game time on and wait: days add days x 24000 to the overworld day time (the day index is dayTime / 24000), '
+            + 'ticks then run as a tick sprint (at least 20 after days, one player heartbeat). Returns day, dayTime, gameTime '
+            + 'and the server tick count before and after; with neither it only reads them.',
+        inputSchema: { type: 'object', properties: {
+            days: { type: 'integer' }, ticks: { type: 'integer', description: 'Ticks to sprint (game time timers move with them).' },
+        } },
+    },
+    {
+        name: 'repeat',
+        description: 'Press a key N times (default key.use, one use per press) and read after each press: the held item and its '
+            + 'data components, the action bar/title texts that arrived, and new entities of the given types (e.g. projectiles).',
+        inputSchema: { type: 'object', properties: {
+            key: { type: 'string', description: 'Key mapping or key name, default key.use.' },
+            times: { type: 'integer', description: '1-200, default 1.' },
+            ticks: { type: 'integer', description: 'Client ticks each press is held (default 0 = a tap).' },
+            gapMs: { type: 'integer', description: 'Wait after each press before reading, default 300; at least the hold (ticks x 50 ms) plus 100 ms.' },
+            slot: { description: 'Stack to read: mainhand (default), offhand or an inventory index.' },
+            components: { type: 'array', items: { type: 'string' }, description: 'Only these component ids (e.g. "minecraft:damage"); default all. Components are the ones that differ from the item\'s defaults: null means at its default.' },
+            entities: { type: 'object', properties: { types: { type: 'array', items: { type: 'string' }, description: 'Entity type ids, e.g. "minecraft:snowball" (a bare name gets minecraft:).' }, radius: { type: 'number' } }, description: 'Count new entities of these types around the player, in its dimension (radius default 32).' },
+        } },
+    },
+    {
+        name: 'tooltip',
+        description: 'A stack of the player with its data components (the ones that differ from the item\'s defaults) and its tooltip lines as the client builds them (mod lines included).',
+        inputSchema: { type: 'object', properties: {
+            slot: { description: 'mainhand (default), offhand, or an inventory index (0-8 hotbar, 9-35 main, 36-39 armor, 40 off hand).' },
+            advanced: { type: 'boolean', description: 'Advanced tooltips (F3+H), default false.' },
+        } },
+    },
+    {
+        name: 'nbt',
+        description: 'An entity\'s saved NBT as JSON, the player by default. Without path: its top-level keys and the NeoForge '
+            + 'attachments (mod player data); path picks a part, keys separated by "/" (e.g. "Inventory/0", "neoforge:attachments").',
+        inputSchema: { type: 'object', properties: {
+            target: { type: 'string', description: '$player (default) or an entity uuid.' }, path: { type: 'string' },
+        } },
+    },
+    {
         name: 'call',
         description: 'Call any MCPFabric bridge method by name, also ones no MCP tool covers (container.click {slot, mode, button}, '
             + 'container.state, entities.query, vision.screenshot). Images come back as images and are saved under bgtest-shots.',
@@ -636,7 +803,8 @@ const HANDLERS = {
     start, stop, status, call,
     key: forward('bgtest.key'), click: forward('bgtest.click'), screen: forward('bgtest.screen'),
     invoke: async (args) => (await bridge('bgtest.invoke', args, Math.min(Number(args.timeoutMs) || 10000, 120000) + 5000)).result,
-    messages: forward('bgtest.messages'),
+    messages: forward('bgtest.messages'), advance, repeat, nbt: forward('bgtest.nbt'),
+    tooltip: async (args) => (await bridge('bgtest.item', { ...args, tooltip: true })).result,
 };
 
 function content(result) {

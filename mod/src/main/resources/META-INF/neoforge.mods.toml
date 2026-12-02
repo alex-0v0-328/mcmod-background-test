@@ -6,7 +6,7 @@ license = "All Rights Reserved"
 modId = "bgtest"
 version = "0.2.0"
 displayName = "bgtest"
-description = "Keeps a game started by the bgtest launcher off the desktop (hidden window, no focus or mouse grab), joins a world on start, and adds key, click, screen, invoke and messages methods to the MCPFabric bridge."
+description = "Keeps a game started by the bgtest launcher off the desktop (hidden window, no focus or mouse grab), joins a world on start, and adds key, click, screen, invoke, messages, time, item and nbt methods to the MCPFabric bridge."
 
 [[mixins]]
 config = "bgtest.mixins.json"
