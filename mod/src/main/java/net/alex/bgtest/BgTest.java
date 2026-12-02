@@ -11,14 +11,16 @@ import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.neoforged.api.distmarker.Dist;
+import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import org.lwjgl.glfw.GLFW;
 
 /**
- * Client entry point: with {@link BgTestFlags#WORLD} set, a fresh survival world with commands allowed is created and
- * joined straight through the world-open flow, so no menu is clicked and the game language does not matter. It waits
+ * Client entry point: with {@link BgTestFlags#WORLD} set, that world is joined straight through the world-open flow
+ * (created first, survival with commands allowed, when the save does not exist yet), so no menu is clicked and the game
+ * language does not matter. With MCPFabric loaded, {@link BgTestRpc} adds its input and invoke methods. It waits
  * until the title screen has stood for {@link #SETTLE_TICKS} ticks with no loading overlay, as a player's click would:
  * other mods finish their own client setup on the first ticks (Inventory Profiles Next crashes when a world loads
  * before that).
@@ -34,6 +36,10 @@ public final class BgTest {
     public BgTest() {
         if (BgTestFlags.HIDDEN) {
             NeoForge.EVENT_BUS.addListener(BgTest::freeCursor);
+            if (ModList.get().isLoaded("mcpfabric")) {
+                NeoForge.EVENT_BUS.addListener((ClientTickEvent.Pre event) -> BgTestRpc.tryRegister());
+                NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) -> BgTestRpc.releaseHeld());
+            }
         }
         if (!BgTestFlags.WORLD.isEmpty()) {
             NeoForge.EVENT_BUS.addListener(BgTest::onClientTick);
@@ -64,6 +70,15 @@ public final class BgTest {
     }
 
     private static void createWorld(Minecraft minecraft) {
+        if (minecraft.getLevelSource().levelExists(BgTestFlags.WORLD)) {
+            minecraft.createWorldOpenFlows().openWorld(BgTestFlags.WORLD, () -> minecraft.setScreen(new TitleScreen()));
+            // The compatibility check runs inside openWorld: modded world generation counts as experimental, so the
+            // world stops there at the backup question.
+            if (minecraft.screen instanceof BgTestBackup backup) {
+                backup.bgtest$proceedWithoutBackup();
+            }
+            return;
+        }
         long seed = BgTestFlags.SEED != null ? BgTestFlags.SEED : RandomSource.create().nextLong();
         LevelSettings settings = new LevelSettings(BgTestFlags.WORLD, GameType.SURVIVAL, false, Difficulty.NORMAL, true,
                 new GameRules(), WorldDataConfiguration.DEFAULT);

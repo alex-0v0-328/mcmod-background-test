@@ -4,6 +4,8 @@
   "package": "net.alex.bgtest.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "BackupConfirmScreenMixin",
+    "GuiMixin",
     "InputConstantsMixin",
     "MouseHandlerMixin",
     "WindowMixin"

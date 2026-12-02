@@ -5,8 +5,9 @@ package net.alex.bgtest;
  * it while the window is still being built.
  * <ul>
  *   <li>{@code bgtest.hidden=true}: the window is created hidden and unfocused, and the game never grabs the mouse.</li>
- *   <li>{@code bgtest.world=<folder>}: once the title screen opens, create that singleplayer world (commands on) and
- *   join it; {@code bgtest.seed} fixes its seed.</li>
+ *   <li>{@code bgtest.world=<folder>}: once the title screen opens, join that singleplayer world, creating it first
+ *   (survival, commands on, seed from {@code bgtest.seed}) when the save does not exist; a kept save ignores the
+ *   seed.</li>
  * </ul>
  * Without them the mod does nothing.
  */

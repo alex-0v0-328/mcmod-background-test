@@ -27,6 +27,12 @@ neoForge {
     }
 }
 
+// MCPFabric is compiled against, never bundled: its router takes the bgtest.* bridge methods. -Pmcpfabric_jar overrides.
+dependencies {
+    compileOnly files(providers.gradleProperty('mcpfabric_jar')
+            .getOrElse('../launcher/cache/mcpfabric-neoforge-1.0.1+1.21.1.jar'))
+}
+
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
 }
