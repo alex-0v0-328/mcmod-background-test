@@ -18,7 +18,7 @@ then sees and acts in it over MCP. Built for NeoForge 1.21.1 projects that use M
 3. `cd launcher && npm install --ignore-scripts` (installs the MCPFabric bridge).
 4. Register two MCP servers with the same `MCPFABRIC_TOKEN` (any random string):
    - `bgtest`: `node <repo>/launcher/bgtest.mjs`, env `BGTEST_PROJECT=<project>`, `MCPFABRIC_TOKEN`.
-   - `mcpfabric`: `node <repo>/launcher/node_modules/mcpfabric-mcp-server/dist/index.js`, env `MCPFABRIC_URL=http://127.0.0.1:25599`, `MCPFABRIC_TOKEN`, `MCPFABRIC_TOOLSETS=play,operator,world,entities,ui,devtools` (playing, screenshots, console commands, world and entity reads, screens, tick control and logs).
+   - `mcpfabric`: `node <repo>/launcher/node_modules/mcpfabric-mcp-server/dist/index.js`, env `MCPFABRIC_URL=http://127.0.0.1:25599`, `MCPFABRIC_TOKEN`, `MCPFABRIC_TOOLSETS=operator,entities,vision,session,ui,devtools` (screenshots, console commands, entity reads, screens and widgets, tick control and logs; add `play` or `world` only when a test drives the player or reads blocks).
      Leave out `compact`: it is a filter that serves only about 30 high-level tools and hides `screenshot`, `run_command`,
      `query_entities`, `get_ui`/`click_widget` and `tick_control`.
 
